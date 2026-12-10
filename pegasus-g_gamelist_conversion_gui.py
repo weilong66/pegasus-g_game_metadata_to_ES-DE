@@ -226,11 +226,21 @@ def collect_files_recursive(directory):
     return files
 
 
-def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives_directly=False, subfolder=None, target_name=None, log_func=None):
+def _move_file(src, dst):
+    """移动文件到目标位置；目标已存在时先删除（Windows 下移动无法直接覆盖）。"""
+    if os.path.abspath(src) == os.path.abspath(dst):
+        return
+    if os.path.exists(dst):
+        os.remove(dst)
+    shutil.move(src, dst)
+
+
+def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives_directly=False, subfolder=None, target_name=None, log_func=None, move_files=False):
     """
     处理单个ROM文件/压缩包。
     - subfolder: 多文件分组目标子目录（相对 target_dir）；此时 target_name 作为文件夹名
     - target_name: 输出文件名（不含扩展名），若为 None 则沿用原名；多文件时作为内部重命名基础
+    - move_files: 移动模式，把源文件移动到输出目录（压缩包同样不解压，直接移动）
     当目标文件已存在且 force_overwrite=False 时，仍返回 (original_stem, 实际目标名) 以保证映射可建立，
     从而支持「外部手动复制 + 脚本仅生成映射」的工作流。
     """
@@ -254,7 +264,7 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives
         dest_dir = os.path.join(target_dir, subfolder)
         os.makedirs(dest_dir, exist_ok=True)
 
-    if copy_archives_directly:
+    if copy_archives_directly or (move_files and is_archive(file_path)):
         dest_path = os.path.join(dest_dir, file_name)
         if os.path.exists(dest_path) and not force_overwrite:
             if log_func:
@@ -263,9 +273,14 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives
         if os.path.exists(dest_path) and force_overwrite:
             if log_func:
                 log_func(f"  覆盖: {file_name}")
-        shutil.copy2(file_path, dest_path)
-        if log_func:
-            log_func(f"  复制: {file_name}")
+        if move_files:
+            _move_file(file_path, dest_path)
+            if log_func:
+                log_func(f"  移动: {file_name}")
+        else:
+            shutil.copy2(file_path, dest_path)
+            if log_func:
+                log_func(f"  复制: {file_name}")
         return original_stem, (subfolder + '/' if subfolder else file_name)
 
     if not is_archive(file_path):
@@ -287,9 +302,14 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives
         if os.path.exists(dest_path) and force_overwrite:
             if log_func:
                 log_func(f"  覆盖: {effective_target_name}")
-        shutil.copy2(file_path, dest_path)
-        if log_func:
-            log_func(f"  复制: {effective_target_name}")
+        if move_files:
+            _move_file(file_path, dest_path)
+            if log_func:
+                log_func(f"  移动: {effective_target_name}")
+        else:
+            shutil.copy2(file_path, dest_path)
+            if log_func:
+                log_func(f"  复制: {effective_target_name}")
         return original_stem, (subfolder + '/' if subfolder else effective_target_name)
 
     # 压缩包模式
@@ -369,10 +389,11 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives
         return original_stem, rel
 
 
-def batch_process_roms(source_dir, target_dir, force_overwrite=False, copy_archives_directly=False, group_map=None, file_to_game=None, log_func=None):
+def batch_process_roms(source_dir, target_dir, force_overwrite=False, copy_archives_directly=False, group_map=None, file_to_game=None, log_func=None, move_files=False):
     """
     批量处理ROM文件：支持用 file_to_game 把原始文件名映射到游戏名作为输出文件名。
     目标文件已存在且非覆盖模式时，跳过复制但仍建立映射，支持「外部手动复制 + 脚本仅生成映射」。
+    move_files=True 时改为移动源文件（压缩包不解压），会从源目录移除文件。
     """
     rom_mapping = {}
 
@@ -415,6 +436,8 @@ def batch_process_roms(source_dir, target_dir, force_overwrite=False, copy_archi
             log_func(f"模式: 跳过已存在的文件（已存在仍建立映射）")
         if copy_archives_directly:
             log_func(f"压缩文件处理: 直接复制（不解压）")
+        if move_files:
+            log_func(f"文件处理: 移动模式（源文件将被移走，压缩包不解压）")
 
     success_count = 0
     skip_count = 0
@@ -433,7 +456,8 @@ def batch_process_roms(source_dir, target_dir, force_overwrite=False, copy_archi
             original_stem, actual_name = process_rom_file(
                 src, target_dir, force_overwrite=force_overwrite,
                 copy_archives_directly=copy_archives_directly,
-                subfolder=subfolder, target_name=target_name, log_func=log_func)
+                subfolder=subfolder, target_name=target_name, log_func=log_func,
+                move_files=move_files)
             if actual_name is not None:
                 rom_mapping[original_stem] = actual_name
                 if subfolder and log_func:
@@ -911,6 +935,7 @@ def run_integrated_process(config, log_func=None):
     no_subfolder = config.get('no_subfolder', False)
     recursive = config.get('recursive', True)
     copy_archives_directly = config.get('copy_archives_directly', False)
+    move_files = config.get('move_files', False)
     screenshot_value_str = config.get('screenshot_value', '5')
     screenshot_unit = config.get('screenshot_unit', '秒')
     smart_screenshot = config.get('smart_screenshot', True)
@@ -1056,7 +1081,8 @@ def run_integrated_process(config, log_func=None):
                                              copy_archives_directly=copy_archives_directly,
                                              group_map=multi_group_map or None,
                                              file_to_game=file_to_game,
-                                             log_func=log_func)
+                                             log_func=log_func,
+                                             move_files=move_files)
         else:
             if log_func:
                 log_func(f"\n  --- 步骤1: 跳过ROM处理 ---")
@@ -1270,15 +1296,21 @@ class IntegratedProcessorApp:
                         variable=self.force_overwrite_var).grid(row=5, column=0, sticky=tk.W, padx=5, pady=2)
 
         self.copy_archives_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(options_frame, text="直接复制压缩文件（不解压，保留原始压缩包）",
-                        variable=self.copy_archives_var).grid(row=6, column=0, sticky=tk.W, padx=5, pady=2)
+        self.copy_archives_cb = ttk.Checkbutton(options_frame, text="直接复制压缩文件（不解压，保留原始压缩包）",
+                        variable=self.copy_archives_var)
+        self.copy_archives_cb.grid(row=6, column=0, sticky=tk.W, padx=5, pady=2)
+
+        self.move_files_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(options_frame, text="移动文件到输出目录（不解压，处理后会删除源文件）",
+                        variable=self.move_files_var,
+                        command=self._on_move_files_toggle).grid(row=7, column=0, sticky=tk.W, padx=5, pady=2)
 
         self.do_screenshots_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(options_frame, text="从视频中提取截图 (需要ffmpeg)",
-                        variable=self.do_screenshots_var, command=self._update_screenshot_state).grid(row=7, column=0, sticky=tk.W, padx=5, pady=2)
+                        variable=self.do_screenshots_var, command=self._update_screenshot_state).grid(row=8, column=0, sticky=tk.W, padx=5, pady=2)
 
         self.screenshot_frame = ttk.Frame(options_frame)
-        self.screenshot_frame.grid(row=8, column=0, columnspan=3, sticky=tk.W, padx=5, pady=5)
+        self.screenshot_frame.grid(row=9, column=0, columnspan=3, sticky=tk.W, padx=5, pady=5)
 
         ttk.Label(self.screenshot_frame, text="截图时间点:").pack(side=tk.LEFT, padx=(0, 5))
         self.screenshot_value_var = tk.StringVar(value="1")
@@ -1302,7 +1334,7 @@ class IntegratedProcessorApp:
 
         self.smart_screenshot_var = tk.BooleanVar(value=True)
         self.smart_frame = ttk.Frame(options_frame)
-        self.smart_frame.grid(row=9, column=0, columnspan=3, sticky=tk.W, padx=5, pady=2)
+        self.smart_frame.grid(row=10, column=0, columnspan=3, sticky=tk.W, padx=5, pady=2)
         self.smart_screenshot_cb = ttk.Checkbutton(self.smart_frame, text="智能截图（检测纯色帧自动延后）",
                         variable=self.smart_screenshot_var)
         self.smart_screenshot_cb.pack(side=tk.LEFT)
@@ -1319,7 +1351,7 @@ class IntegratedProcessorApp:
 
         self._update_screenshot_state()
 
-        row_idx = 10
+        row_idx = 11
         if not HAS_SMART_SCREENSHOT:
             ttk.Label(options_frame, text="提示: 智能截图模块未找到，将使用基础截图",
                       foreground='orange').grid(row=row_idx, column=0, sticky=tk.W, padx=5, pady=2)
@@ -1421,6 +1453,24 @@ class IntegratedProcessorApp:
         self.max_delay_entry.config(state=state)
         self.solid_threshold_entry.config(state=state)
 
+    def _on_move_files_toggle(self):
+        self._update_move_state()
+        if self.move_files_var.get():
+            messagebox.showwarning(
+                "警告",
+                "已开启移动模式：\n\n"
+                "ROM文件（含压缩包）会被【移动】到输出目录，源目录中的文件将被删除。\n"
+                "压缩包不会被解压，会原样移动。\n\n"
+                "请确认源目录中的ROM已有备份，此操作不可撤销！")
+
+    def _update_move_state(self):
+        # 移动模式下压缩包必定不解压，故禁用“直接复制压缩文件”选项，避免语义冲突
+        if self.move_files_var.get():
+            self.copy_archives_var.set(False)
+            self.copy_archives_cb.config(state=tk.DISABLED)
+        else:
+            self.copy_archives_cb.config(state=tk.NORMAL)
+
     def _browse_ffmpeg(self):
         f = filedialog.askopenfilename(
             title="选择 ffmpeg 可执行文件",
@@ -1440,6 +1490,7 @@ class IntegratedProcessorApp:
             'skip_missing_roms': self.skip_missing_var.get(),
             'force_overwrite': self.force_overwrite_var.get(),
             'copy_archives_directly': self.copy_archives_var.get(),
+            'move_files': self.move_files_var.get(),
             'do_screenshots': self.do_screenshots_var.get(),
             'screenshot_value': self.screenshot_value_var.get().strip(),
             'screenshot_unit': self.screenshot_unit_var.get(),
@@ -1478,6 +1529,8 @@ class IntegratedProcessorApp:
             self.skip_missing_var.set(config.get('skip_missing_roms', False))
             self.force_overwrite_var.set(config.get('force_overwrite', False))
             self.copy_archives_var.set(config.get('copy_archives_directly', False))
+            self.move_files_var.set(config.get('move_files', False))
+            self._update_move_state()
             self.do_screenshots_var.set(config.get('do_screenshots', False))
             self.screenshot_value_var.set(config.get('screenshot_value', '5'))
             self.screenshot_unit_var.set(config.get('screenshot_unit', '秒'))
@@ -1503,6 +1556,16 @@ class IntegratedProcessorApp:
             return
 
         config = self._get_config()
+
+        if config.get('move_files'):
+            if not messagebox.askokcancel(
+                    "确认移动",
+                    "移动模式已开启：\n\n"
+                    "处理时会把ROM文件从源目录【移动】到输出目录，源文件将被删除；\n"
+                    "压缩包不解压，原样移动。\n\n"
+                    "确定继续吗？"):
+                self._log("已取消处理（移动模式未确认）")
+                return
 
         rom_dir = config.get('rom_dir', '').strip() or source_dir
         output_dir = config.get('output_dir', '').strip() or os.path.join(source_dir, 'output')
