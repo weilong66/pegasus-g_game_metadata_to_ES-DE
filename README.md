@@ -20,6 +20,28 @@
 
 采用 **Correct by Construction**（正确构建）架构，从根源上保证 `gamelist.xml` 中的路径与实际文件完全一致。
 
+### ⭐快速使用
+
+依赖直接安装到项目内的 `.venv` 中，不用时直接删除即可，但每次启动需要手动进入虚拟环境。
+
+1. 双击 `setup_env.bat`（或命令行执行 `setup_env.bat`）
+   - 自动创建 `.venv` 并安装 `requirements.txt` 中的依赖（失败自动切换镜像源）
+   - `py7zr` 作为可选依赖单独安装，失败不影响其它功能
+2. 双击 `run.bat` 启动 GUI（首次运行会自动调用环境初始化）
+3. 配置 `ffmpeg` 路径（可选）
+   - 把 `ffmpeg.exe` 和 `ffprobe.exe` 所在目录填入GUI的"ffmpeg路径"选项中；
+   - 也可以选择把 `ffmpeg.exe` 和 `ffprobe.exe` 所在目录添加到系统环境变量中，然后GUI的"ffmpeg路径"选项只填写 `ffmpeg` 即可。-
+
+#### 运行
+
+直接双击运行 run.bat 启动 GUI；
+或者在命令提示符中手动进入虚拟环境后运行 GUI
+命令如下：
+```bash
+.venv\Scripts\activate.bat
+python pegasus-g_gamelist_conversion_gui.py
+```
+
 ### 处理流程
 
 1. **步骤1：处理ROM文件** - 解压/复制ROM，建立文件名映射表。
@@ -87,12 +109,6 @@
 pip install pypinyin Pillow
 #全部安装
 pip install pypinyin Pillow rarfile py7zr
-```
-
-### 使用
-
-```bash
-python pegasus-g_gamelist_conversion_gui.py
 ```
 
 ### 输出目录结构

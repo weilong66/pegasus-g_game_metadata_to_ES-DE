@@ -7,6 +7,10 @@ public/**
 __pycache__/
 /*test*/
 
+# Project-local Python environment
+.venv/
+tools/
+
 # Other files and folders
 .settings/
 Thumbs.db
