@@ -500,35 +500,36 @@ def build_mapping_from_games(games, target_dir, log_func=None):
     for g in games:
         game_name = g.get('game', '')
         files = g.get('files', []) or ([g['file']] if g.get('file') else [])
+        files = [f for f in files if f]
+        if not files:
+            continue
+
+        folder_name = _multi_file_folder_name(g)
+        if len(files) > 1 and os.path.isdir(os.path.join(target_dir, folder_name)):
+            # 多文件：分组文件夹实际存在，所有文件映射到该文件夹
+            for f in files:
+                mapping[Path(f).stem] = folder_name + '/'
+            continue
+
+        # 单文件，或声明的多文件中实际只有单个文件存在（已按单文件平铺输出）
         for f in files:
-            if not f:
-                continue
             original_stem = Path(f).stem
-            if len(files) > 1:
-                # 多文件：目标是子文件夹，且必须实际存在于输出目录
-                folder_name = _multi_file_folder_name(g)
-                if os.path.isdir(os.path.join(target_dir, folder_name)):
-                    mapping[original_stem] = folder_name + '/'
-                else:
-                    if log_func:
-                        log_func(f"    多文件目标文件夹不存在，跳过映射: {folder_name}/")
+            # 单文件：尝试在 target_dir 下查找以 game_name 命名的文件（含任意扩展名）
+            matched = None
+            for entry in entries:
+                entry_path = os.path.join(target_dir, entry)
+                if os.path.isfile(entry_path) and os.path.splitext(entry)[0] == game_name:
+                    matched = entry
+                    break
+                # 同时兼容「原文件名未改」的场景
+                if os.path.isfile(entry_path) and os.path.splitext(entry)[0] == original_stem:
+                    matched = entry
+                    break
+            if matched:
+                mapping[original_stem] = matched
             else:
-                # 单文件：尝试在 target_dir 下查找以 game_name 命名的文件（含任意扩展名）
-                matched = None
-                for entry in entries:
-                    entry_path = os.path.join(target_dir, entry)
-                    if os.path.isfile(entry_path) and os.path.splitext(entry)[0] == game_name:
-                        matched = entry
-                        break
-                    # 同时兼容「原文件名未改」的场景
-                    if os.path.isfile(entry_path) and os.path.splitext(entry)[0] == original_stem:
-                        matched = entry
-                        break
-                if matched:
-                    mapping[original_stem] = matched
-                else:
-                    # 允许占位：游戏名（无扩展名）供 resolve_file_path 兜底
-                    mapping[original_stem] = f'{game_name}'
+                # 允许占位：游戏名（无扩展名）供 resolve_file_path 兜底
+                mapping[original_stem] = f'{game_name}'
 
     if log_func:
         log_func(f"    从游戏列表扫描到 {len(mapping)} 个映射条目")
@@ -833,18 +834,33 @@ def create_gamelist_xml(games, output_path, name_prefix=True, rom_mapping=None, 
 
         if len(files) > 1:
             # 多文件：多个文件复制到同一文件夹，path 指向该文件夹（而非具体文件）
+            # 若分组文件夹实际不存在（例如声明多个文件但只有单个文件真实存在，
+            # 已按单文件平铺输出），则退化为按实际存在的文件生成
             folder_name = _multi_file_folder_name(game)
-            if skip_missing and base_dir:
-                full_path = os.path.join(base_dir, folder_name)
-                if not os.path.isdir(full_path):
-                    skipped_count += 1
+            folder_path = os.path.join(base_dir, folder_name) if base_dir else None
+            if folder_path is None or os.path.isdir(folder_path):
+                game_elem = ET.SubElement(root, "game")
+                path_elem = ET.SubElement(game_elem, "path")
+                path_elem.text = f'./{folder_name}'
+                _fill_game_elems(game_elem, game, assets, game_name, name_prefix)
+                generated_count += 1
+                continue
+
+            existing_files = []
+            seen_targets = set()
+            for f in files:
+                if not f:
                     continue
-            game_elem = ET.SubElement(root, "game")
-            path_elem = ET.SubElement(game_elem, "path")
-            path_elem.text = f'./{folder_name}'
-            _fill_game_elems(game_elem, game, assets, game_name, name_prefix)
-            generated_count += 1
-            continue
+                resolved = resolve_file_path(f, rom_mapping)
+                rel = resolved[2:] if resolved.startswith('./') else resolved
+                if os.path.isfile(os.path.join(base_dir, rel)) and rel not in seen_targets:
+                    seen_targets.add(rel)
+                    existing_files.append(f)
+            if existing_files:
+                files = existing_files
+            elif skip_missing:
+                skipped_count += 1
+                continue
 
         for file_val in files:
             if skip_missing and base_dir:
@@ -1104,6 +1120,20 @@ def run_integrated_process(config, log_func=None):
                 if not rom_mapping:
                     if log_func:
                         log_func(f"    输出目录为空或未匹配到文件，无映射可用，将使用原始文件名")
+            elif do_roms:
+                # 移动模式下源文件已被移走（如重复执行步骤1），rom_mapping 可能为空或不完整，
+                # 此时用输出目录中已实际存在的文件补全映射，避免 gamelist 误判文件不存在
+                fallback = build_mapping_from_games(games, target_dir)
+                filled = 0
+                for stem, name in fallback.items():
+                    if stem in rom_mapping:
+                        continue
+                    target = name[:-1] if name.endswith('/') else name
+                    if os.path.exists(os.path.join(target_dir, target)):
+                        rom_mapping[stem] = name
+                        filled += 1
+                if filled and log_func:
+                    log_func(f"    已从输出目录补全 {filled} 个映射（源文件已移动或已存在）")
 
             if log_func:
                 log_func(f"\n  --- 步骤2: 生成 gamelist.xml (使用实际输出路径) ---")
