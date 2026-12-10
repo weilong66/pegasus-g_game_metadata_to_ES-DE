@@ -1062,16 +1062,23 @@ def run_integrated_process(config, log_func=None):
             rom_source_dir = os.path.join(rom_dir, folder_name) if os.path.isdir(os.path.join(rom_dir, folder_name)) else rom_dir
 
             # 多文件游戏：同一个 game 块的多个文件归入同一文件夹
+            # 注意：按「去重后实际存在的文件数」判断，避免 metadata 里写了 iso+cue
+            # 但 cue 缺失、或条目重复时，为单个文件误建文件夹
             multi_group_map = {}
             for g in games:
-                fv_list = g.get('files', []) or ([g['file']] if g.get('file') else [])
-                if len(fv_list) > 1:
+                raw_list = g.get('files', []) or ([g['file']] if g.get('file') else [])
+                existing_files = []
+                for fv in raw_list:
+                    if not fv:
+                        continue
+                    abs_fv = fv if os.path.isabs(fv) else os.path.join(rom_source_dir, fv.replace('/', os.sep))
+                    abs_fv = os.path.normpath(abs_fv)
+                    if abs_fv not in existing_files and os.path.isfile(abs_fv):
+                        existing_files.append(abs_fv)
+                if len(existing_files) > 1:
                     folder = _multi_file_folder_name(g)
-                    for fv in fv_list:
-                        if not fv:
-                            continue
-                        abs_fv = fv if os.path.isabs(fv) else os.path.join(rom_source_dir, fv.replace('/', os.sep))
-                        multi_group_map[os.path.normpath(abs_fv)] = folder
+                    for abs_fv in existing_files:
+                        multi_group_map[abs_fv] = folder
             if multi_group_map:
                 if log_func:
                     log_func(f"  多文件分组: 共 {len(multi_group_map)} 个文件将归入统一文件夹")
