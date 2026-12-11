@@ -320,7 +320,7 @@ def run_conversion(source_dir, output_dir):
         'do_gamelist': True,
         'add_prefix': True,
         'force_overwrite': True,
-        'copy_archives_directly': False,
+        'extract_archives': False,
         'do_screenshots': True,   # 真实视频可正常截图
         'smart_screenshot': True,
         'no_subfolder': False,

@@ -58,6 +58,47 @@ WRAPPING_SYMBOLS = set('《》（）【】「」『』""''()[]{}<>\"\'')
 NON_PREFIX_SYMBOLS = set('&$!@#%^*+=~`|\\/:;,.?')
 UNIFIED_IMAGE_EXT = '.png'
 
+# 详细日志缓冲：收集各步骤中「跳过/缺失/异常」的明细，运行结束后写入单独文件
+DETAIL_LOG_PREFIX = 'conversion_detail_'
+_detail_lines = []
+
+
+def _detail(msg):
+    """记录一条详细日志（跳过/缺失/异常），由 run_integrated_process 统一落盘。"""
+    _detail_lines.append(msg)
+
+
+def _rel(path, base):
+    """返回相对 base 的路径，便于在详细日志中阅读。"""
+    try:
+        return os.path.relpath(path, base)
+    except ValueError:
+        return path
+
+
+def _write_detail_log(output_dir, log_func=None):
+    """把本次运行的跳过/缺失/异常明细写入单独日志文件；无明细时不生成文件。"""
+    entries = [line for line in _detail_lines
+               if line.strip() and not line.startswith('\n=====')]
+    if not entries:
+        if log_func:
+            log_func("本次运行没有跳过/异常明细")
+        return
+    file_name = f"{DETAIL_LOG_PREFIX}{time.strftime('%Y%m%d_%H%M%S')}.log"
+    path = os.path.join(output_dir, file_name)
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write("天马G游戏列表转换工具 - 详细日志\n")
+            f.write(f"时间: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            f.write(f"明细条数: {len(entries)}\n")
+            f.write("=" * 60 + "\n")
+            f.write("\n".join(_detail_lines) + "\n")
+        if log_func:
+            log_func(f"详细日志已写入: {path}（{len(entries)} 条明细）")
+    except Exception as e:
+        if log_func:
+            log_func(f"详细日志写入失败: {e}")
+
 
 def get_pinyin_initial(text):
     if not HAS_PINYIN:
@@ -235,12 +276,13 @@ def _move_file(src, dst):
     shutil.move(src, dst)
 
 
-def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives_directly=False, subfolder=None, target_name=None, log_func=None, move_files=False):
+def process_rom_file(file_path, target_dir, force_overwrite=False, extract_archives=False, subfolder=None, target_name=None, log_func=None, move_files=False):
     """
     处理单个ROM文件/压缩包。
     - subfolder: 多文件分组目标子目录（相对 target_dir）；此时 target_name 作为文件夹名
     - target_name: 输出文件名（不含扩展名），若为 None 则沿用原名；多文件时作为内部重命名基础
     - move_files: 移动模式，把源文件移动到输出目录（压缩包同样不解压，直接移动）
+    - extract_archives: 仅当为 True 时才解压压缩包；默认直接复制压缩包本身
     当目标文件已存在且 force_overwrite=False 时，仍返回 (original_stem, 实际目标名) 以保证映射可建立，
     从而支持「外部手动复制 + 脚本仅生成映射」的工作流。
     """
@@ -248,27 +290,24 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives
     original_stem = Path(file_path).stem
     orig_ext = Path(file_path).suffix
 
-    # 单文件目标名（压缩包直接复制时保持原扩展名；否则以 target_name 作为 basename）
+    # 非压缩文件的目标名（多文件时子文件夹内的文件名保持原名，避免重名冲突）
     if subfolder:
-        # 多文件：子文件夹名由 subfolder 决定，内部文件名保持原名（避免多文件文件名冲突）
         effective_target_name = file_name
     else:
-        effective_target_name = target_name + orig_ext if (target_name and not copy_archives_directly) else file_name
-
-    # copy_archives_directly 模式：直接保留压缩包名（压缩包名本身就是 ROM 的唯一标识）
-    if copy_archives_directly:
-        effective_target_name = file_name
+        effective_target_name = target_name + orig_ext if target_name else file_name
 
     dest_dir = target_dir
     if subfolder:
         dest_dir = os.path.join(target_dir, subfolder)
         os.makedirs(dest_dir, exist_ok=True)
 
-    if copy_archives_directly or (move_files and is_archive(file_path)):
+    # 压缩包：默认原样复制（移动模式一律不解压），保留压缩包原名作为标识
+    if is_archive(file_path) and (move_files or not extract_archives):
         dest_path = os.path.join(dest_dir, file_name)
         if os.path.exists(dest_path) and not force_overwrite:
             if log_func:
                 log_func(f"  跳过: {file_name} (目标已存在，建立映射)")
+            _detail(f"[步骤1-ROM] 跳过（目标已存在）: {_rel(dest_path, target_dir)}")
             return original_stem, subfolder + '/' if subfolder else file_name
         if os.path.exists(dest_path) and force_overwrite:
             if log_func:
@@ -287,7 +326,7 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives
         dest_path = os.path.join(dest_dir, effective_target_name)
 
         # 如果文件以原名存在于输出目录但未以游戏名存在，则直接重命名（不复制）
-        if not subfolder and not copy_archives_directly and target_name:
+        if not subfolder and target_name:
             orig_path = os.path.join(dest_dir, file_name)
             if os.path.exists(orig_path) and not os.path.exists(dest_path):
                 os.rename(orig_path, dest_path)
@@ -298,6 +337,7 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives
         if os.path.exists(dest_path) and not force_overwrite:
             if log_func:
                 log_func(f"  跳过: {effective_target_name} (目标已存在，建立映射)")
+            _detail(f"[步骤1-ROM] 跳过（目标已存在）: {_rel(dest_path, target_dir)}")
             return original_stem, subfolder + '/' if subfolder else effective_target_name
         if os.path.exists(dest_path) and force_overwrite:
             if log_func:
@@ -320,12 +360,14 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives
         if log_func:
             log_func(f"  解压: {file_name}")
         if not extract_archive(file_path, temp_dir, log_func=log_func):
+            _detail(f"[步骤1-ROM] 解压失败: {file_name}")
             return original_stem, None
 
         extracted_files = collect_files_recursive(temp_dir)
         if not extracted_files:
             if log_func:
                 log_func(f"    警告: 压缩包内没有文件")
+            _detail(f"[步骤1-ROM] 压缩包内没有文件: {file_name}")
             return original_stem, None
 
         if len(extracted_files) == 1:
@@ -337,6 +379,7 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives
             if os.path.exists(dest_path) and not force_overwrite:
                 if log_func:
                     log_func(f"    跳过: {new_name} (目标已存在，建立映射)")
+                _detail(f"[步骤1-ROM] 跳过（目标已存在）: {_rel(dest_path, target_dir)}")
                 return original_stem, subfolder + '/' if subfolder else new_name
 
             shutil.copy2(src_file, dest_path)
@@ -368,6 +411,7 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives
             if os.path.exists(dest_path) and not force_overwrite:
                 if log_func:
                     log_func(f"    跳过: {original_name} (已存在)")
+                _detail(f"[步骤1-ROM] 跳过（已存在）: {_rel(dest_path, target_dir)}")
                 continue
 
             shutil.copy2(src_file, dest_path)
@@ -389,10 +433,11 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, copy_archives
         return original_stem, rel
 
 
-def batch_process_roms(source_dir, target_dir, force_overwrite=False, copy_archives_directly=False, group_map=None, file_to_game=None, log_func=None, move_files=False):
+def batch_process_roms(source_dir, target_dir, force_overwrite=False, extract_archives=False, group_map=None, file_to_game=None, log_func=None, move_files=False):
     """
     批量处理ROM文件：支持用 file_to_game 把原始文件名映射到游戏名作为输出文件名。
     目标文件已存在且非覆盖模式时，跳过复制但仍建立映射，支持「外部手动复制 + 脚本仅生成映射」。
+    extract_archives=True 时才解压压缩包，默认直接复制压缩包本身。
     move_files=True 时改为移动源文件（压缩包不解压），会从源目录移除文件。
     """
     rom_mapping = {}
@@ -434,7 +479,9 @@ def batch_process_roms(source_dir, target_dir, force_overwrite=False, copy_archi
             log_func(f"模式: 强制覆盖已存在的文件")
         else:
             log_func(f"模式: 跳过已存在的文件（已存在仍建立映射）")
-        if copy_archives_directly:
+        if extract_archives:
+            log_func(f"压缩文件处理: 复制并解压")
+        else:
             log_func(f"压缩文件处理: 直接复制（不解压）")
         if move_files:
             log_func(f"文件处理: 移动模式（源文件将被移走，压缩包不解压）")
@@ -455,7 +502,7 @@ def batch_process_roms(source_dir, target_dir, force_overwrite=False, copy_archi
                 target_name = file_to_game[original_stem]
             original_stem, actual_name = process_rom_file(
                 src, target_dir, force_overwrite=force_overwrite,
-                copy_archives_directly=copy_archives_directly,
+                extract_archives=extract_archives,
                 subfolder=subfolder, target_name=target_name, log_func=log_func,
                 move_files=move_files)
             if actual_name is not None:
@@ -470,6 +517,7 @@ def batch_process_roms(source_dir, target_dir, force_overwrite=False, copy_archi
         except Exception as e:
             if log_func:
                 log_func(f"    处理异常: {str(e)}")
+            _detail(f"[步骤1-ROM] 处理异常: {file_path.name}: {e}")
             fail_count += 1
 
     if log_func:
@@ -567,6 +615,7 @@ def _convert_image_to_png(src_path, dest_path, log_func=None):
     except Exception as e:
         if log_func:
             log_func(f"    转换失败，直接复制: {str(e)}")
+        _detail(f"[步骤3-媒体] 图片转换失败（已直接复制）: {Path(dest_path).name}: {e}")
         shutil.copy2(src_path, dest_path)
         return False
 
@@ -634,6 +683,7 @@ def process_media_folder(media_dir, output_base, file_to_game, force_overwrite=F
         if skip_missing and base_dir and target_name not in existing_games:
             if log_func:
                 log_func(f"  跳过: {subfolder_name} -> {target_name} (ROM文件不存在)")
+            _detail(f"[步骤3-媒体] 跳过（ROM不存在）: {subfolder_name} -> {target_name}")
             continue
         if log_func:
             log_func(f"  处理媒体子文件夹: {subfolder_name} -> {target_name}")
@@ -666,6 +716,7 @@ def process_media_folder(media_dir, output_base, file_to_game, force_overwrite=F
                     if os.path.exists(dest_path):
                         if log_func:
                             log_func(f"    跳过: {target_name}{UNIFIED_IMAGE_EXT} (已存在)")
+                        _detail(f"[步骤3-媒体] 跳过（已存在）: {_rel(dest_path, output_base)}")
                         continue
                     _convert_image_to_png(file_path, dest_path, log_func=log_func)
                 if log_func:
@@ -693,6 +744,7 @@ def process_media_folder(media_dir, output_base, file_to_game, force_overwrite=F
                     if os.path.exists(dest_path):
                         if log_func:
                             log_func(f"    跳过: {target_name}{UNIFIED_IMAGE_EXT} (已存在)")
+                        _detail(f"[步骤3-媒体] 跳过（已存在）: {_rel(dest_path, output_base)}")
                         continue
                     _convert_image_to_png(file_path, dest_path, log_func=log_func)
                 if log_func:
@@ -720,6 +772,7 @@ def process_media_folder(media_dir, output_base, file_to_game, force_overwrite=F
                     if os.path.exists(dest_path):
                         if log_func:
                             log_func(f"    跳过: {target_name}{ext} (已存在)")
+                        _detail(f"[步骤3-媒体] 跳过（已存在）: {_rel(dest_path, output_base)}")
                         continue
                     shutil.copy2(file_path, dest_path)
                 if log_func:
@@ -859,6 +912,7 @@ def create_gamelist_xml(games, output_path, name_prefix=True, rom_mapping=None, 
             if existing_files:
                 files = existing_files
             elif skip_missing:
+                _detail(f"[步骤2-gamelist] 跳过（文件夹不存在）: {game_name} -> ./{folder_name}")
                 skipped_count += 1
                 continue
 
@@ -867,6 +921,7 @@ def create_gamelist_xml(games, output_path, name_prefix=True, rom_mapping=None, 
                 resolved_path = resolve_file_path(file_val, rom_mapping)
                 full_path = os.path.join(base_dir, resolved_path[2:] if resolved_path.startswith('./') else resolved_path)
                 if not os.path.isfile(full_path):
+                    _detail(f"[步骤2-gamelist] 跳过（文件不存在）: {game_name} -> {resolved_path}")
                     skipped_count += 1
                     continue
 
@@ -925,11 +980,14 @@ def verify_gamelist_paths(gamelist_path, base_dir, log_func=None):
                 missing += 1
                 if log_func:
                     log_func(f"  ⚠  目录不存在: {rel_path}")
+                _detail(f"[步骤5-验证] 目录不存在: {rel_path}")
         else:
-            if not os.path.isfile(full_path):
+            # 多文件游戏在 gamelist 中写作文件夹路径（末尾无 '/'），因此目录也算有效
+            if not os.path.isfile(full_path) and not os.path.isdir(full_path):
                 missing += 1
                 if log_func:
                     log_func(f"  ⚠  文件不存在: {rel_path}")
+                _detail(f"[步骤5-验证] 文件不存在: {rel_path}")
 
     if log_func:
         if missing == 0:
@@ -939,6 +997,7 @@ def verify_gamelist_paths(gamelist_path, base_dir, log_func=None):
 
 
 def run_integrated_process(config, log_func=None):
+    _detail_lines.clear()
     source_dir = config.get('source_dir', '')
     rom_dir = config.get('rom_dir', '').strip()
     output_dir = config.get('output_dir', '').strip()
@@ -950,7 +1009,7 @@ def run_integrated_process(config, log_func=None):
     do_screenshots = config.get('do_screenshots', False)
     no_subfolder = config.get('no_subfolder', False)
     recursive = config.get('recursive', True)
-    copy_archives_directly = config.get('copy_archives_directly', False)
+    extract_archives = config.get('extract_archives', False)
     move_files = config.get('move_files', False)
     screenshot_value_str = config.get('screenshot_value', '5')
     screenshot_unit = config.get('screenshot_unit', '秒')
@@ -1030,6 +1089,7 @@ def run_integrated_process(config, log_func=None):
         else:
             target_dir = os.path.join(output_dir, folder_name)
         os.makedirs(target_dir, exist_ok=True)
+        _detail(f"\n===== 平台: {folder_name} =====")
 
         if log_func:
             log_func(f"\n{'='*60}")
@@ -1058,11 +1118,21 @@ def run_integrated_process(config, log_func=None):
                 if f:
                     file_base = os.path.splitext(os.path.basename(f))[0]
                     file_to_game[file_base] = game_name
+            # 媒体子文件夹 → 游戏名：以 metadata 中的 assets.* 路径为准
+            # （媒体文件夹名不一定等于游戏名或 ROM 名，多文件游戏尤其常见）
+            for key in ('assets_box_front', 'assets_logo', 'assets_video'):
+                asset = g.get(key, '')
+                if not asset:
+                    continue
+                parts = asset.replace('\\', '/').split('/')
+                if len(parts) >= 2 and parts[-2] and parts[-2] != 'media':
+                    file_to_game[parts[-2]] = game_name
             # 多文件分组：添加文件夹名→游戏名的映射，用于媒体处理
             fv_list = g.get('files', []) or ([g['file']] if g.get('file') else [])
             if len(fv_list) > 1:
-                folder_name = _multi_file_folder_name(g)
-                file_to_game[folder_name] = game_name
+                # 注意：变量名不能与平台目录 folder_name 重复，否则会覆盖后续 rom_source_dir 的定位
+                group_folder = _multi_file_folder_name(g)
+                file_to_game[group_folder] = game_name
                 # 从文件路径提取子文件夹名（如 013/D_CD1.chd → 013），
                 # 映射到游戏名，确保媒体子文件夹能被正确识别
                 for fv in fv_list:
@@ -1101,7 +1171,7 @@ def run_integrated_process(config, log_func=None):
 
             rom_mapping = batch_process_roms(rom_source_dir, target_dir,
                                              force_overwrite=force_overwrite,
-                                             copy_archives_directly=copy_archives_directly,
+                                             extract_archives=extract_archives,
                                              group_map=multi_group_map or None,
                                              file_to_game=file_to_game,
                                              log_func=log_func,
@@ -1194,9 +1264,13 @@ def run_integrated_process(config, log_func=None):
                                     ffmpeg_cmd=ffmpeg_cmd,
                                     log_func=log_func):
                                     total_stats['screenshots'] += 1
+                                else:
+                                    _detail(f"[步骤4-截图] 提取失败: {_rel(video_path, meta_dir)}")
                             else:
                                 if extract_video_frame_simple(video_path, out_img, frame_time_sec, ffmpeg_cmd=ffmpeg_cmd, log_func=log_func):
                                     total_stats['screenshots'] += 1
+                                else:
+                                    _detail(f"[步骤4-截图] 提取失败: {_rel(video_path, meta_dir)}")
 
         if do_gamelist:
             if log_func:
@@ -1212,6 +1286,8 @@ def run_integrated_process(config, log_func=None):
         log_func(f"  marquees: {total_stats['marquees']}")
         log_func(f"  videos: {total_stats['videos']}")
         log_func(f"  screenshots: {total_stats['screenshots']}")
+
+    _write_detail_log(output_dir, log_func)
 
 
 def extract_video_frame_simple(video_path, output_image_path, frame_time_sec=0, ffmpeg_cmd='ffmpeg', log_func=None):
@@ -1332,10 +1408,10 @@ class IntegratedProcessorApp:
         ttk.Checkbutton(options_frame, text="强制覆盖已存在的文件",
                         variable=self.force_overwrite_var).grid(row=5, column=0, sticky=tk.W, padx=5, pady=2)
 
-        self.copy_archives_var = tk.BooleanVar(value=False)
-        self.copy_archives_cb = ttk.Checkbutton(options_frame, text="直接复制压缩文件（不解压，保留原始压缩包）",
-                        variable=self.copy_archives_var)
-        self.copy_archives_cb.grid(row=6, column=0, sticky=tk.W, padx=5, pady=2)
+        self.extract_archives_var = tk.BooleanVar(value=False)
+        self.extract_archives_cb = ttk.Checkbutton(options_frame, text="复制并解压压缩文件（仅勾选时解压，默认直接复制压缩包）",
+                        variable=self.extract_archives_var)
+        self.extract_archives_cb.grid(row=6, column=0, sticky=tk.W, padx=5, pady=2)
 
         self.move_files_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(options_frame, text="移动文件到输出目录（不解压，处理后会删除源文件）",
@@ -1501,12 +1577,12 @@ class IntegratedProcessorApp:
                 "请确认源目录中的ROM已有备份，此操作不可撤销！")
 
     def _update_move_state(self):
-        # 移动模式下压缩包必定不解压，故禁用“直接复制压缩文件”选项，避免语义冲突
+        # 移动模式下压缩包必定不解压，故禁用“复制并解压压缩文件”选项，避免语义冲突
         if self.move_files_var.get():
-            self.copy_archives_var.set(False)
-            self.copy_archives_cb.config(state=tk.DISABLED)
+            self.extract_archives_var.set(False)
+            self.extract_archives_cb.config(state=tk.DISABLED)
         else:
-            self.copy_archives_cb.config(state=tk.NORMAL)
+            self.extract_archives_cb.config(state=tk.NORMAL)
 
     def _browse_ffmpeg(self):
         f = filedialog.askopenfilename(
@@ -1526,7 +1602,7 @@ class IntegratedProcessorApp:
             'add_prefix': self.add_prefix_var.get(),
             'skip_missing_roms': self.skip_missing_var.get(),
             'force_overwrite': self.force_overwrite_var.get(),
-            'copy_archives_directly': self.copy_archives_var.get(),
+            'extract_archives': self.extract_archives_var.get(),
             'move_files': self.move_files_var.get(),
             'do_screenshots': self.do_screenshots_var.get(),
             'screenshot_value': self.screenshot_value_var.get().strip(),
@@ -1565,7 +1641,7 @@ class IntegratedProcessorApp:
             self.add_prefix_var.set(config.get('add_prefix', True))
             self.skip_missing_var.set(config.get('skip_missing_roms', False))
             self.force_overwrite_var.set(config.get('force_overwrite', False))
-            self.copy_archives_var.set(config.get('copy_archives_directly', False))
+            self.extract_archives_var.set(config.get('extract_archives', False))
             self.move_files_var.set(config.get('move_files', False))
             self._update_move_state()
             self.do_screenshots_var.set(config.get('do_screenshots', False))
