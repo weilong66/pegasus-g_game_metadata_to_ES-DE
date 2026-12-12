@@ -57,6 +57,8 @@ ARCHIVE_EXTENSIONS = {'.zip', '.rar', '.7z', '.tar', '.tar.gz', '.tar.bz2', '.ta
 WRAPPING_SYMBOLS = set('《》（）【】「」『』""''()[]{}<>\"\'')
 NON_PREFIX_SYMBOLS = set('&$!@#%^*+=~`|\\/:;,.?')
 UNIFIED_IMAGE_EXT = '.png'
+# 视频截图输出为 JPG，gamelist.xml 中的 screenshot 路径必须与实际文件后缀一致
+SCREENSHOT_EXT = '.jpg'
 # 媒体文件直接输出到输出目录（与 ROM 同级）时使用的子目录名；
 # 扫描输出目录构建映射时需排除，避免被误判为多文件游戏的 ROM 文件夹
 MEDIA_SUBDIRS = ('covers', 'marquees', 'videos', 'screenshots')
@@ -632,7 +634,7 @@ def _build_asset_paths(game):
         'thumbnail': f'{base}/covers/{game_name}{UNIFIED_IMAGE_EXT}',
         'marquee': f'{base}/marquees/{game_name}{UNIFIED_IMAGE_EXT}',
         'video': f'{base}/videos/{game_name}{video_ext}',
-        'screenshot': f'{base}/screenshots/{game_name}{UNIFIED_IMAGE_EXT}',
+        'screenshot': f'{base}/screenshots/{game_name}{SCREENSHOT_EXT}',
         'image': f'{base}/covers/{game_name}{UNIFIED_IMAGE_EXT}',
     }
 
@@ -1259,7 +1261,7 @@ def run_integrated_process(config, log_func=None):
                                 continue
                             # 仅在确有视频要截图时才创建目录，避免无媒体时留下空的 screenshots/
                             os.makedirs(screenshots_dir, exist_ok=True)
-                            out_img = os.path.join(screenshots_dir, f"{target_name}.jpg")
+                            out_img = os.path.join(screenshots_dir, f"{target_name}{SCREENSHOT_EXT}")
                             if smart_screenshot and HAS_SMART_SCREENSHOT:
                                 if extract_video_frame_with_fallback(
                                     video_path, out_img, frame_time_sec,

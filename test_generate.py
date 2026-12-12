@@ -8,6 +8,9 @@ import os
 import sys
 import argparse
 import zipfile
+import base64
+import shutil
+import time
 
 # 让脚本能 import 同目录下的主脚本
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -17,17 +20,23 @@ sys.path.insert(0, SCRIPT_DIR)
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
-# 试导入 PIL/Pillow，用于生成真实图片；失败则写入最小占位字节
+# Pillow 可选：未安装时使用内置的有效 1x1 PNG/JPEG 图片
 try:
     from PIL import Image
     HAS_PIL = True
 except ImportError:
     HAS_PIL = False
 
-# 试导入 OpenCV 或 imageio 用于生成真实视频；失败则写入最小占位
+# numpy 是两种视频生成后端的共同依赖
+try:
+    import numpy as np
+    HAS_NUMPY = True
+except ImportError:
+    HAS_NUMPY = False
+
+# 视频生成优先使用 OpenCV，其次 imageio；至少需要其中一种后端
 try:
     import cv2
-    import numpy as np
     HAS_OPENCV = True
 except ImportError:
     HAS_OPENCV = False
@@ -40,7 +49,7 @@ except ImportError:
 
 
 def make_image(path, width=64, height=64, color=None, fmt='PNG'):
-    """生成一张纯色小图，返回真图片文件；无 PIL 时写入最小字节。"""
+    """生成一张纯色小图；无 PIL 时写入最小但真实可解码的 1x1 图片。"""
     color = color or (64 + (abs(hash(path)) % 190),
                       64 + (abs(hash(path + '1')) % 190),
                       64 + (abs(hash(path + '2')) % 190))
@@ -52,9 +61,32 @@ def make_image(path, width=64, height=64, color=None, fmt='PNG'):
         else:
             img.save(path, 'JPEG')
     else:
-        # 最小占位内容（非真实图片，但能被 shutil 复制）
+        # 即使生成环境没有 Pillow，也写入有效图片，避免后续转换环境报
+        # cannot identify image file。兜底图为 1x1 灰色图片。
+        if fmt.upper() == 'PNG':
+            encoded = (
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNoaGgA'
+                'AAMEAYFL09IQAAAAAElFTkSuQmCC'
+            )
+        else:
+            encoded = (
+                '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkS'
+                'Ew8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJ'
+                'CQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy'
+                'MjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEA'
+                'AAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIh'
+                'MUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6'
+                'Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZ'
+                'mqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx'
+                '8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREA'
+                'AgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAV'
+                'YnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hp'
+                'anN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPE'
+                'xcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwAo'
+                'oooA/9k='
+            )
         with open(path, 'wb') as f:
-            f.write(b'\xff\xd8\xff\xe0' + b'\x00' * 64)
+            f.write(base64.b64decode(encoded))
     return path
 
 
@@ -69,7 +101,7 @@ def make_rom_file(path, text=''):
 def make_video(path, text=''):
     """生成一段真实视频（含动态纹理背景），用于测试截图和智能截图功能。
     纹理背景确保颜色分散到多个量化桶，不会被 is_solid_color_frame 误判。
-    优先使用 OpenCV（cv2），其次 imageio，最后写入最小占位字节。
+    优先使用 OpenCV（cv2），其次 imageio；启动时会检查必需组件。
     """
     os.makedirs(os.path.dirname(path), exist_ok=True)
 
@@ -131,10 +163,8 @@ def make_video(path, text=''):
         writer.close()
         return path
 
-    # 无可用视频库：写入最小占位字节
-    with open(path, 'wb') as f:
-        f.write(b'\x00\x00\x00\x18ftypmp42' + b'\x00' * 128)
-    return path
+    # 不再写入无效占位视频；正常流程会在启动检查阶段提前退出
+    raise RuntimeError("生成有效测试视频需要 numpy，以及 OpenCV 或 imageio 之一")
 
 
 def make_zip(path, inner_name, text=''):
@@ -299,7 +329,7 @@ def generate_fixture(source_dir):
     return source_dir
 
 
-def run_conversion(source_dir, output_dir):
+def run_conversion(source_dir, output_dir, do_screenshots=True):
     # 主脚本文件名含连字符，不能直接 import，用文件路径加载模块
     import importlib.machinery
     import importlib.util
@@ -321,7 +351,7 @@ def run_conversion(source_dir, output_dir):
         'add_prefix': True,
         'force_overwrite': True,
         'extract_archives': False,
-        'do_screenshots': True,   # 真实视频可正常截图
+        'do_screenshots': do_screenshots,  # ffmpeg/ffprobe 不可用时由启动检查关闭
         'smart_screenshot': True,
         'no_subfolder': False,
         'recursive': True,
@@ -338,6 +368,61 @@ def run_conversion(source_dir, output_dir):
     return output_dir
 
 
+def check_dependencies(check_ffmpeg=False):
+    """启动时检查组件；缺少无法生成有效测试文件的必需组件时返回失败。"""
+    print("=" * 60)
+    print("检查运行组件")
+    print("=" * 60)
+    ok = True
+
+    if HAS_PIL:
+        print("  ✓ Pillow 可用：生成 64x64 测试图片")
+    else:
+        print("  ! Pillow 不可用（可选）：使用内置的有效 1x1 PNG/JPEG 图片，继续执行")
+
+    if HAS_NUMPY:
+        print("  ✓ numpy 可用")
+    else:
+        print("  ✗ 缺少必须组件：numpy（生成测试视频需要）")
+        ok = False
+
+    if HAS_OPENCV:
+        print("  ✓ OpenCV 可用：优先使用 OpenCV 生成测试视频")
+    else:
+        print("  ! OpenCV 不可用（可选）：已改用 imageio")
+
+    if HAS_IMAGEIO:
+        print("  ✓ imageio 可用：可作为视频生成后端")
+    else:
+        print("  ! imageio 不可用（可选）：已改用 OpenCV")
+
+    if not HAS_OPENCV and not HAS_IMAGEIO:
+        print("  ✗ 缺少必须组件：OpenCV 或 imageio，至少安装一个以生成有效测试视频")
+        ok = False
+
+    can_screenshot = False
+    if check_ffmpeg:
+        missing = [cmd for cmd in ('ffmpeg', 'ffprobe') if shutil.which(cmd) is None]
+        if not missing:
+            print("  ✓ ffmpeg/ffprobe 可用：将测试视频截图")
+            can_screenshot = True
+        else:
+            print(f"  ! {'、'.join(missing)} 不可用（可选）：跳过视频截图测试，其余流程继续")
+
+    if not ok:
+        print("\n请先安装上述必须组件，例如：pip install numpy opencv-python")
+        print("也可以使用 imageio 后端：pip install numpy imageio imageio-ffmpeg")
+    print()
+    return ok, can_screenshot
+
+
+def countdown_exit(seconds=5):
+    """退出前保留提示信息，便于直接运行时查看。"""
+    print(f"\n将在 {seconds} 秒后退出（按 Ctrl+C 可立即退出）...")
+    for remaining in range(seconds, 0, -1):
+        time.sleep(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description='生成天马G转换测试夹具')
     parser.add_argument('--source', default=None,
@@ -352,25 +437,33 @@ def main():
     source_dir = args.source or os.path.join(base, 'test_source')
     output_dir = args.output or os.path.join(base, 'test_output')
 
-    print("=" * 60)
-    print("生成测试夹具")
-    print("=" * 60)
-    generate_fixture(source_dir)
+    try:
+        deps_ok, can_screenshot = check_dependencies(check_ffmpeg=args.run)
+        if not deps_ok:
+            return 1
 
-    print("\n夹具生成完成！目录结构:")
-    for root, dirs, files in os.walk(source_dir):
-        level = root.replace(source_dir, '').count(os.sep)
-        indent = '  ' * level
-        print(f"{indent}{os.path.basename(root)}/")
-        for f in files:
-            print(f"{indent}  {f}")
+        print("=" * 60)
+        print("生成测试夹具")
+        print("=" * 60)
+        generate_fixture(source_dir)
 
-    if args.run:
-        run_conversion(source_dir, output_dir)
-        print(f"\n转换完成，输出目录: {output_dir}")
+        print("\n夹具生成完成！目录结构:")
+        for root, dirs, files in os.walk(source_dir):
+            level = root.replace(source_dir, '').count(os.sep)
+            indent = '  ' * level
+            print(f"{indent}{os.path.basename(root)}/")
+            for f in files:
+                print(f"{indent}  {f}")
 
-    print("\n完成。")
+        if args.run:
+            run_conversion(source_dir, output_dir, do_screenshots=can_screenshot)
+            print(f"\n转换完成，输出目录: {output_dir}")
+
+        print("\n完成。")
+        return 0
+    finally:
+        countdown_exit(5)
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
