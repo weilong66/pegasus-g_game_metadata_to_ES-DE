@@ -63,6 +63,23 @@ SCREENSHOT_EXT = '.jpg'
 # 扫描输出目录构建映射时需排除，避免被误判为多文件游戏的 ROM 文件夹
 MEDIA_SUBDIRS = ('covers', 'marquees', 'videos', 'screenshots')
 
+# 文件/文件夹命名时移除的字符：Windows 禁用字符、Linux 路径分隔符，
+# 以及用户要求额外移除的英文句号。只用于基本名，不会处理扩展名中的点。
+INVALID_FILENAME_CHARS = set('<>:"/\\|?*.') | {chr(i) for i in range(32)}
+
+
+def sanitize_filename(name):
+    """清理输出文件/文件夹基本名中的跨平台不安全字符。
+
+    显示名称（如 gamelist 的 <name>）不经过此函数；仅输出路径使用。
+    非空名称清理后若为空，使用“未命名”避免生成无名称文件。
+    """
+    if not name:
+        return ''
+    cleaned = ''.join(c for c in name if c not in INVALID_FILENAME_CHARS).strip()
+    return cleaned or '未命名'
+
+
 # 详细日志缓冲：收集各步骤中「跳过/缺失/异常」的明细，运行结束后写入单独文件
 DETAIL_LOG_PREFIX = 'conversion_detail_'
 _detail_lines = []
@@ -307,6 +324,8 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, extract_archi
     is_archive_file = is_archive(file_path)
     # 压缩包必须用完整扩展名（.tar.gz 不能被截成 .gz）
     orig_ext = get_archive_extension(file_path) if is_archive_file else Path(file_path).suffix
+    if target_name:
+        target_name = sanitize_filename(target_name)
 
     # 目标文件名（多文件时子文件夹内的文件名保持原名，避免重名冲突）
     if subfolder:
@@ -574,7 +593,7 @@ def build_mapping_from_games(games, target_dir, log_func=None):
 
     # 预建：原始文件 stem → 目标名
     for g in games:
-        game_name = g.get('game', '')
+        game_name = sanitize_filename(g.get('game', ''))
         files = g.get('files', []) or ([g['file']] if g.get('file') else [])
         files = [f for f in files if f]
         if not files:
@@ -649,7 +668,7 @@ def _convert_image_to_png(src_path, dest_path, log_func=None):
 
 
 def _build_asset_paths(game):
-    game_name = game.get('game', '')
+    game_name = sanitize_filename(game.get('game', ''))
     video_path = game.get('assets_video', '')
     video_ext = _get_asset_extension(video_path, '.mp4')
     base = '.'
@@ -705,7 +724,7 @@ def process_media_folder(media_dir, output_base, file_to_game, force_overwrite=F
         if not os.path.isdir(item_path):
             continue
         subfolder_name = item
-        target_name = file_to_game.get(subfolder_name, subfolder_name)
+        target_name = sanitize_filename(file_to_game.get(subfolder_name, subfolder_name))
 
         # 跳过不存在的ROM文件对应的媒体
         if skip_missing and base_dir and target_name not in existing_games:
@@ -851,7 +870,7 @@ def _multi_file_folder_name(game):
     即使各文件原本位于公共父目录下，复制时/复制后也会改用游戏名。"""
     folder = game.get('game', '')
     if folder:
-        return folder
+        return sanitize_filename(folder)
     # 游戏名为空时退回公共父目录，避免生成空文件夹名
     files = game.get('files', []) or ([game['file']] if game.get('file') else [])
     dirs = set()
@@ -866,7 +885,7 @@ def _multi_file_folder_name(game):
     return ''
 
 
-def _fill_game_elems(game_elem, game, assets, name_val, name_prefix):
+def _fill_game_elems(game_elem, game, assets, name_val, name_prefix, genre=None):
     if name_prefix:
         name_val = get_prefixed_name(name_val)
     name_elem = ET.SubElement(game_elem, "name")
@@ -874,6 +893,11 @@ def _fill_game_elems(game_elem, game, assets, name_val, name_prefix):
 
     desc_elem = ET.SubElement(game_elem, "desc")
     desc_elem.text = game.get('description', '')
+
+    # 自定义分类：仅当用户填写了非空值时才写入 <genre>
+    if genre:
+        genre_elem = ET.SubElement(game_elem, "genre")
+        genre_elem.text = genre
 
     for key, val in (('thumbnail', assets['thumbnail']),
                      ('video', assets['video']),
@@ -894,7 +918,7 @@ def _fill_game_elems(game_elem, game, assets, name_val, name_prefix):
     scrap_elem.set('date', time.strftime('%Y%m%dT%H%M%S'))
 
 
-def create_gamelist_xml(games, output_path, name_prefix=True, rom_mapping=None, skip_missing=False, base_dir=None):
+def create_gamelist_xml(games, output_path, name_prefix=True, rom_mapping=None, skip_missing=False, base_dir=None, genre=None):
     games_sorted = sorted(games, key=lambda g: g.get('sort-by', ''))
 
     root = ET.Element("gameList")
@@ -923,7 +947,7 @@ def create_gamelist_xml(games, output_path, name_prefix=True, rom_mapping=None, 
                 game_elem = ET.SubElement(root, "game")
                 path_elem = ET.SubElement(game_elem, "path")
                 path_elem.text = f'./{folder_name}'
-                _fill_game_elems(game_elem, game, assets, game_name, name_prefix)
+                _fill_game_elems(game_elem, game, assets, game_name, name_prefix, genre=genre)
                 generated_count += 1
                 continue
 
@@ -964,7 +988,7 @@ def create_gamelist_xml(games, output_path, name_prefix=True, rom_mapping=None, 
             else:
                 name_val = game_name
 
-            _fill_game_elems(game_elem, game, assets, name_val, name_prefix)
+            _fill_game_elems(game_elem, game, assets, name_val, name_prefix, genre=genre)
             generated_count += 1
 
     rough_str = ET.tostring(root, encoding='utf-8', method='xml')
@@ -1039,6 +1063,7 @@ def run_integrated_process(config, log_func=None):
     recursive = config.get('recursive', True)
     extract_archives = config.get('extract_archives', False)
     move_files = config.get('move_files', False)
+    custom_genre = (config.get('custom_genre', '') or '').strip()
     screenshot_value_str = config.get('screenshot_value', '5')
     screenshot_unit = config.get('screenshot_unit', '秒')
     smart_screenshot = config.get('smart_screenshot', True)
@@ -1137,7 +1162,7 @@ def run_integrated_process(config, log_func=None):
 
         file_to_game = {}
         for g in games:
-            game_name = g.get('game', '')
+            game_name = sanitize_filename(g.get('game', ''))
             file_val = g.get('file', '')
             if file_val:
                 file_base = os.path.splitext(os.path.basename(file_val))[0]
@@ -1235,11 +1260,14 @@ def run_integrated_process(config, log_func=None):
 
             if log_func:
                 log_func(f"\n  --- 步骤2: 生成 gamelist.xml (使用实际输出路径) ---")
+                if custom_genre:
+                    log_func(f"    自定义分类(genre): {custom_genre}")
 
             generated, skipped = create_gamelist_xml(games, os.path.join(target_dir, 'gamelist.xml'),
                                             name_prefix=add_prefix, rom_mapping=rom_mapping,
                                             skip_missing=config.get('skip_missing_roms', False),
-                                            base_dir=target_dir)
+                                            base_dir=target_dir,
+                                            genre=custom_genre)
             if log_func:
                 msg = f"  ✓ 已生成 gamelist.xml ({generated} 个游戏元素)"
                 if skipped > 0:
@@ -1276,7 +1304,7 @@ def run_integrated_process(config, log_func=None):
                     subfolder_path = os.path.join(media_dir, subfolder)
                     if not os.path.isdir(subfolder_path):
                         continue
-                    target_name = file_to_game.get(subfolder, subfolder)
+                    target_name = sanitize_filename(file_to_game.get(subfolder, subfolder))
                     for fname in os.listdir(subfolder_path):
                         if fname.lower() == 'video.mp4' or fname.lower().startswith('video'):
                             video_path = os.path.join(subfolder_path, fname)
@@ -1431,28 +1459,36 @@ class IntegratedProcessorApp:
         self.skip_missing_cb = ttk.Checkbutton(options_frame, text="  └ 跳过不存在的ROM文件（不加入gamelist）",
                         variable=self.skip_missing_var)
         self.skip_missing_cb.grid(row=4, column=0, sticky=tk.W, padx=25, pady=2)
+
+        genre_frame = ttk.Frame(options_frame)
+        genre_frame.grid(row=5, column=0, sticky=tk.W, padx=25, pady=2)
+        ttk.Label(genre_frame, text="  └ 自定义分类(genre):").pack(side=tk.LEFT)
+        self.custom_genre_var = tk.StringVar(value="")
+        self.custom_genre_entry = ttk.Entry(genre_frame, textvariable=self.custom_genre_var, width=24)
+        self.custom_genre_entry.pack(side=tk.LEFT, padx=(5, 5))
+        ttk.Label(genre_frame, text="(留空则不写入)", foreground='gray').pack(side=tk.LEFT)
         self._update_gamelist_state()
 
         self.force_overwrite_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(options_frame, text="强制覆盖已存在的文件",
-                        variable=self.force_overwrite_var).grid(row=5, column=0, sticky=tk.W, padx=5, pady=2)
+                        variable=self.force_overwrite_var).grid(row=6, column=0, sticky=tk.W, padx=5, pady=2)
 
         self.extract_archives_var = tk.BooleanVar(value=False)
         self.extract_archives_cb = ttk.Checkbutton(options_frame, text="复制并解压压缩文件（仅勾选时解压，默认直接复制压缩包）",
                         variable=self.extract_archives_var)
-        self.extract_archives_cb.grid(row=6, column=0, sticky=tk.W, padx=5, pady=2)
+        self.extract_archives_cb.grid(row=7, column=0, sticky=tk.W, padx=5, pady=2)
 
         self.move_files_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(options_frame, text="移动文件到输出目录（不解压，处理后会删除源文件）",
                         variable=self.move_files_var,
-                        command=self._on_move_files_toggle).grid(row=7, column=0, sticky=tk.W, padx=5, pady=2)
+                        command=self._on_move_files_toggle).grid(row=8, column=0, sticky=tk.W, padx=5, pady=2)
 
         self.do_screenshots_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(options_frame, text="从视频中提取截图 (需要ffmpeg)",
-                        variable=self.do_screenshots_var, command=self._update_screenshot_state).grid(row=8, column=0, sticky=tk.W, padx=5, pady=2)
+                        variable=self.do_screenshots_var, command=self._update_screenshot_state).grid(row=9, column=0, sticky=tk.W, padx=5, pady=2)
 
         self.screenshot_frame = ttk.Frame(options_frame)
-        self.screenshot_frame.grid(row=9, column=0, columnspan=3, sticky=tk.W, padx=5, pady=5)
+        self.screenshot_frame.grid(row=10, column=0, columnspan=3, sticky=tk.W, padx=5, pady=5)
 
         ttk.Label(self.screenshot_frame, text="截图时间点:").pack(side=tk.LEFT, padx=(0, 5))
         self.screenshot_value_var = tk.StringVar(value="1")
@@ -1476,7 +1512,7 @@ class IntegratedProcessorApp:
 
         self.smart_screenshot_var = tk.BooleanVar(value=True)
         self.smart_frame = ttk.Frame(options_frame)
-        self.smart_frame.grid(row=10, column=0, columnspan=3, sticky=tk.W, padx=5, pady=2)
+        self.smart_frame.grid(row=11, column=0, columnspan=3, sticky=tk.W, padx=5, pady=2)
         self.smart_screenshot_cb = ttk.Checkbutton(self.smart_frame, text="智能截图（检测纯色帧自动延后）",
                         variable=self.smart_screenshot_var)
         self.smart_screenshot_cb.pack(side=tk.LEFT)
@@ -1493,7 +1529,7 @@ class IntegratedProcessorApp:
 
         self._update_screenshot_state()
 
-        row_idx = 11
+        row_idx = 12
         if not HAS_SMART_SCREENSHOT:
             ttk.Label(options_frame, text="提示: 智能截图模块未找到，将使用基础截图",
                       foreground='orange').grid(row=row_idx, column=0, sticky=tk.W, padx=5, pady=2)
@@ -1580,9 +1616,11 @@ class IntegratedProcessorApp:
         if self.do_gamelist_var.get():
             self.add_prefix_cb.config(state=tk.NORMAL)
             self.skip_missing_cb.config(state=tk.NORMAL)
+            self.custom_genre_entry.config(state=tk.NORMAL)
         else:
             self.add_prefix_cb.config(state=tk.DISABLED)
             self.skip_missing_cb.config(state=tk.DISABLED)
+            self.custom_genre_entry.config(state=tk.DISABLED)
 
     def _update_screenshot_state(self):
         state = tk.NORMAL if self.do_screenshots_var.get() else tk.DISABLED
@@ -1630,6 +1668,7 @@ class IntegratedProcessorApp:
             'do_gamelist': self.do_gamelist_var.get(),
             'add_prefix': self.add_prefix_var.get(),
             'skip_missing_roms': self.skip_missing_var.get(),
+            'custom_genre': self.custom_genre_var.get().strip(),
             'force_overwrite': self.force_overwrite_var.get(),
             'extract_archives': self.extract_archives_var.get(),
             'move_files': self.move_files_var.get(),
@@ -1669,6 +1708,7 @@ class IntegratedProcessorApp:
             self.do_gamelist_var.set(config.get('do_gamelist', True))
             self.add_prefix_var.set(config.get('add_prefix', True))
             self.skip_missing_var.set(config.get('skip_missing_roms', False))
+            self.custom_genre_var.set(config.get('custom_genre', ''))
             self.force_overwrite_var.set(config.get('force_overwrite', False))
             self.extract_archives_var.set(config.get('extract_archives', False))
             self.move_files_var.set(config.get('move_files', False))
