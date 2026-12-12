@@ -228,6 +228,17 @@ def get_archive_base_name(file_path):
     return Path(file_path).stem
 
 
+def get_archive_extension(file_path):
+    """返回压缩包的完整扩展名；复合扩展名(如 .tar.gz)整体返回，
+    避免 Path.suffix 只取到 .gz 导致改名后文件无法识别。"""
+    name = Path(file_path).name
+    lower = name.lower()
+    for ext in ('.tar.gz', '.tar.bz2', '.tar.xz', '.tgz', '.tbz2'):
+        if lower.endswith(ext):
+            return name[-len(ext):]
+    return Path(file_path).suffix
+
+
 def extract_archive(file_path, extract_to, log_func=None):
     ext = Path(file_path).suffix.lower()
     name = Path(file_path).name.lower()
@@ -293,9 +304,11 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, extract_archi
     """
     file_name = Path(file_path).name
     original_stem = Path(file_path).stem
-    orig_ext = Path(file_path).suffix
+    is_archive_file = is_archive(file_path)
+    # 压缩包必须用完整扩展名（.tar.gz 不能被截成 .gz）
+    orig_ext = get_archive_extension(file_path) if is_archive_file else Path(file_path).suffix
 
-    # 非压缩文件的目标名（多文件时子文件夹内的文件名保持原名，避免重名冲突）
+    # 目标文件名（多文件时子文件夹内的文件名保持原名，避免重名冲突）
     if subfolder:
         effective_target_name = file_name
     else:
@@ -306,28 +319,38 @@ def process_rom_file(file_path, target_dir, force_overwrite=False, extract_archi
         dest_dir = os.path.join(target_dir, subfolder)
         os.makedirs(dest_dir, exist_ok=True)
 
-    # 压缩包：默认原样复制（移动模式一律不解压），保留压缩包原名作为标识
-    if is_archive(file_path) and (move_files or not extract_archives):
-        dest_path = os.path.join(dest_dir, file_name)
+    # 压缩包：默认原样复制（移动模式一律不解压），按游戏名重命名
+    if is_archive_file and (move_files or not extract_archives):
+        dest_path = os.path.join(dest_dir, effective_target_name)
+
+        # 如果文件以原名存在于输出目录但未以游戏名存在，则直接重命名（不复制）
+        if not subfolder and target_name and effective_target_name != file_name:
+            orig_path = os.path.join(dest_dir, file_name)
+            if os.path.exists(orig_path) and not os.path.exists(dest_path):
+                os.rename(orig_path, dest_path)
+                if log_func:
+                    log_func(f"  重命名: {file_name} -> {effective_target_name}")
+                return original_stem, effective_target_name
+
         if os.path.exists(dest_path) and not force_overwrite:
             if log_func:
-                log_func(f"  跳过: {file_name} (目标已存在，建立映射)")
+                log_func(f"  跳过: {effective_target_name} (目标已存在，建立映射)")
             _detail(f"[步骤1-ROM] 跳过（目标已存在）: {_rel(dest_path, target_dir)}")
-            return original_stem, subfolder + '/' if subfolder else file_name
+            return original_stem, subfolder + '/' if subfolder else effective_target_name
         if os.path.exists(dest_path) and force_overwrite:
             if log_func:
-                log_func(f"  覆盖: {file_name}")
+                log_func(f"  覆盖: {effective_target_name}")
         if move_files:
             _move_file(file_path, dest_path)
             if log_func:
-                log_func(f"  移动: {file_name}")
+                log_func(f"  移动: {file_name} -> {effective_target_name}")
         else:
             shutil.copy2(file_path, dest_path)
             if log_func:
-                log_func(f"  复制: {file_name}")
-        return original_stem, (subfolder + '/' if subfolder else file_name)
+                log_func(f"  复制: {file_name} -> {effective_target_name}")
+        return original_stem, (subfolder + '/' if subfolder else effective_target_name)
 
-    if not is_archive(file_path):
+    if not is_archive_file:
         dest_path = os.path.join(dest_dir, effective_target_name)
 
         # 如果文件以原名存在于输出目录但未以游戏名存在，则直接重命名（不复制）
