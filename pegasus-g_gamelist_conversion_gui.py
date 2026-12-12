@@ -1244,7 +1244,6 @@ def run_integrated_process(config, log_func=None):
         if do_screenshots:
             media_dir = os.path.join(meta_dir, 'media')
             screenshots_dir = os.path.join(target_dir, 'screenshots')
-            os.makedirs(screenshots_dir, exist_ok=True)
             if os.path.isdir(media_dir):
                 if log_func:
                     log_func(f"\n  --- 步骤4: 提取视频截图 ---")
@@ -1258,6 +1257,8 @@ def run_integrated_process(config, log_func=None):
                             video_path = os.path.join(subfolder_path, fname)
                             if not os.path.isfile(video_path):
                                 continue
+                            # 仅在确有视频要截图时才创建目录，避免无媒体时留下空的 screenshots/
+                            os.makedirs(screenshots_dir, exist_ok=True)
                             out_img = os.path.join(screenshots_dir, f"{target_name}.jpg")
                             if smart_screenshot and HAS_SMART_SCREENSHOT:
                                 if extract_video_frame_with_fallback(

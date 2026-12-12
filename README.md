@@ -123,7 +123,7 @@ output/
 │   ├── gamelist.xml          # 游戏列表（路径已正确匹配）
 │   ├── 游戏文件.smd          # 解压/复制后的ROM
 │   ├── 游戏文件夹/           # 多文件ROM解压目录
-│   ├── covers/               # 封面图（与 ROM 同级，不再套 assets/）
+│   ├── covers/               # 封面图（与 ROM 同级）
 │   ├── marquees/             # 横幅图
 │   ├── videos/               # 视频
 │   └── screenshots/          # 截图（可选）
