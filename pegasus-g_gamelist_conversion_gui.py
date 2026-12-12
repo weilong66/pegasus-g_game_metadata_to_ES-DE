@@ -57,6 +57,9 @@ ARCHIVE_EXTENSIONS = {'.zip', '.rar', '.7z', '.tar', '.tar.gz', '.tar.bz2', '.ta
 WRAPPING_SYMBOLS = set('《》（）【】「」『』""''()[]{}<>\"\'')
 NON_PREFIX_SYMBOLS = set('&$!@#%^*+=~`|\\/:;,.?')
 UNIFIED_IMAGE_EXT = '.png'
+# 媒体文件直接输出到输出目录（与 ROM 同级）时使用的子目录名；
+# 扫描输出目录构建映射时需排除，避免被误判为多文件游戏的 ROM 文件夹
+MEDIA_SUBDIRS = ('covers', 'marquees', 'videos', 'screenshots')
 
 # 详细日志缓冲：收集各步骤中「跳过/缺失/异常」的明细，运行结束后写入单独文件
 DETAIL_LOG_PREFIX = 'conversion_detail_'
@@ -624,7 +627,7 @@ def _build_asset_paths(game):
     game_name = game.get('game', '')
     video_path = game.get('assets_video', '')
     video_ext = _get_asset_extension(video_path, '.mp4')
-    base = './assets'
+    base = '.'
     return {
         'thumbnail': f'{base}/covers/{game_name}{UNIFIED_IMAGE_EXT}',
         'marquee': f'{base}/marquees/{game_name}{UNIFIED_IMAGE_EXT}',
@@ -648,10 +651,10 @@ def find_metadata_files(source_dir, recursive=True):
 
 
 def process_media_folder(media_dir, output_base, file_to_game, force_overwrite=False, log_func=None, skip_missing=False, base_dir=None):
-    assets_dir = os.path.join(output_base, 'assets')
-    covers_dir = os.path.join(assets_dir, 'covers')
-    marquees_dir = os.path.join(assets_dir, 'marquees')
-    videos_dir = os.path.join(assets_dir, 'videos')
+    # 媒体文件直接输出到输出目录（与 ROM 同级），不再套 assets/ 子目录
+    covers_dir = os.path.join(output_base, 'covers')
+    marquees_dir = os.path.join(output_base, 'marquees')
+    videos_dir = os.path.join(output_base, 'videos')
     os.makedirs(covers_dir, exist_ok=True)
     os.makedirs(marquees_dir, exist_ok=True)
     os.makedirs(videos_dir, exist_ok=True)
@@ -720,7 +723,7 @@ def process_media_folder(media_dir, output_base, file_to_game, force_overwrite=F
                         continue
                     _convert_image_to_png(file_path, dest_path, log_func=log_func)
                 if log_func:
-                    log_func(f"    boxFront -> assets/covers/{target_name}{UNIFIED_IMAGE_EXT}")
+                    log_func(f"    boxFront -> covers/{target_name}{UNIFIED_IMAGE_EXT}")
                 counts['covers'] += 1
 
             elif name_lower == 'logo':
@@ -748,7 +751,7 @@ def process_media_folder(media_dir, output_base, file_to_game, force_overwrite=F
                         continue
                     _convert_image_to_png(file_path, dest_path, log_func=log_func)
                 if log_func:
-                    log_func(f"    logo -> assets/marquees/{target_name}{UNIFIED_IMAGE_EXT}")
+                    log_func(f"    logo -> marquees/{target_name}{UNIFIED_IMAGE_EXT}")
                 counts['marquees'] += 1
 
             elif name_lower == 'video':
@@ -776,7 +779,7 @@ def process_media_folder(media_dir, output_base, file_to_game, force_overwrite=F
                         continue
                     shutil.copy2(file_path, dest_path)
                 if log_func:
-                    log_func(f"    video -> assets/videos/{target_name}{ext}")
+                    log_func(f"    video -> videos/{target_name}{ext}")
                 counts['videos'] += 1
 
     return counts
@@ -797,7 +800,7 @@ def build_mapping_from_output_dir(target_dir, log_func=None):
             if os.path.isfile(entry_path):
                 stem = Path(entry).stem
                 mapping[stem] = entry
-            elif os.path.isdir(entry_path) and not entry.startswith('assets'):
+            elif os.path.isdir(entry_path) and entry.lower() not in MEDIA_SUBDIRS:
                 mapping[entry] = entry + '/'
     except Exception as e:
         if log_func:
@@ -1240,7 +1243,7 @@ def run_integrated_process(config, log_func=None):
 
         if do_screenshots:
             media_dir = os.path.join(meta_dir, 'media')
-            screenshots_dir = os.path.join(target_dir, 'assets', 'screenshots')
+            screenshots_dir = os.path.join(target_dir, 'screenshots')
             os.makedirs(screenshots_dir, exist_ok=True)
             if os.path.isdir(media_dir):
                 if log_func:
